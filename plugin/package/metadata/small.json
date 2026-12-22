@@ -1,6 +1,33 @@
 {
   "schema_version": 2,
   "plugin_id": "org.rackforge.rf-106",
+  "actions": [
+    { "id": "pulse", "label": "DCO Pulse", "parameter": "dco-pulse", "color": "cyan" },
+    { "id": "saw", "label": "DCO Saw", "parameter": "dco-saw", "color": "cyan" },
+    { "id": "chorus-i", "label": "Chorus I", "parameter": "chorus-mode", "choice": 1, "alternate": 0, "color": "violet" },
+    { "id": "chorus-ii", "label": "Chorus II", "parameter": "chorus-mode", "choice": 2, "alternate": 0, "color": "violet" },
+    { "id": "pwm", "label": "PWM", "parameter": "pwm-mode", "choice": 0, "alternate": 1, "color": "cyan" },
+    { "id": "polarity", "label": "VCF Env", "parameter": "vcf-envelope-polarity", "choice": 1, "alternate": 0, "color": "amber" },
+    { "id": "vca", "label": "VCA", "parameter": "vca-mode", "choice": 1, "alternate": 0, "color": "green" },
+    {
+      "id": "high-pass", "label": "HPF", "parameter": "hpf-frequency",
+      "cycle": [
+        { "choice": 0, "color": "blue" },
+        { "choice": 1, "color": "green" },
+        { "choice": 2, "color": "amber" },
+        { "choice": 3, "color": "red" }
+      ]
+    },
+    { "id": "glide", "label": "Portamento", "parameter": "portamento-switch", "color": "blue" },
+    {
+      "id": "voices", "label": "Voice", "parameter": "allocation-mode",
+      "cycle": [
+        { "choice": 0, "color": "red" },
+        { "choice": 1, "color": "green" },
+        { "choice": 2, "color": "violet" }
+      ]
+    }
+  ],
   "home": {
     "layout": "dashboard",
     "components": [
