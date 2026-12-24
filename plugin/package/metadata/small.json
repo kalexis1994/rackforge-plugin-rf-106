@@ -29,11 +29,58 @@
     }
   ],
   "home": {
-    "layout": "dashboard",
-    "components": [
-      { "type": "program" },
-      { "type": "indicator", "parameter": "vcf-cutoff", "label": "VCF" },
-      { "type": "indicator", "parameter": "chorus-mode", "label": "Chorus" }
+    "layout": "instrument",
+    "sections": [
+      {
+        "title": "DCO", "diagram": "oscillator",
+        "controls": [
+          {"parameter": "dco-pwm", "label": "PWM"},
+          {"parameter": "dco-pulse", "label": "PLS"},
+          {"parameter": "dco-saw", "label": "SAW"},
+          {"parameter": "dco-sub", "label": "SUB"},
+          {"parameter": "dco-noise", "label": "NS"},
+          {"parameter": "dco-range", "label": "RNG"}
+        ]
+      },
+      {
+        "title": "VCF", "diagram": "low_pass",
+        "controls": [
+          {"parameter": "vcf-cutoff", "label": "CUT"},
+          {"parameter": "vcf-resonance", "label": "RES"},
+          {"parameter": "vcf-envelope", "label": "ENV"},
+          {"parameter": "vcf-lfo", "label": "LFO"},
+          {"parameter": "vcf-keyboard", "label": "KY"},
+          {"parameter": "hpf-frequency", "label": "HP"}
+        ]
+      },
+      {
+        "title": "ENV", "diagram": "adsr",
+        "controls": [
+          {"parameter": "env-attack", "label": "A"},
+          {"parameter": "env-decay", "label": "D"},
+          {"parameter": "env-sustain", "label": "S"},
+          {"parameter": "env-release", "label": "R"}
+        ]
+      },
+      {
+        "title": "LFO/VCA", "diagram": "modulation",
+        "controls": [
+          {"parameter": "lfo-rate", "label": "RTE"},
+          {"parameter": "lfo-delay", "label": "DLY"},
+          {"parameter": "dco-lfo", "label": "DCO"},
+          {"parameter": "vca-level", "label": "VCA"},
+          {"parameter": "vca-mode", "label": "MOD"}
+        ]
+      },
+      {
+        "title": "FX", "diagram": "stereo",
+        "controls": [
+          {"parameter": "chorus-mode", "label": "CHO"},
+          {"parameter": "portamento", "label": "GLD"},
+          {"parameter": "portamento-switch", "label": "ON"},
+          {"parameter": "allocation-mode", "label": "POL"}
+        ]
+      }
     ]
   },
   "menu": {
