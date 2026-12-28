@@ -195,7 +195,7 @@
     },
     {
       "index": 35, "id": "portamento-switch", "name": "Portamento On", "page": "performance", "order": 5,
-      "kind": { "type": "boolean", "default": true },
+      "kind": { "type": "boolean", "default": false },
       "flags": { "automatable": true, "modulatable": false, "read_only": false, "advanced": false }, "suggested_control": "button"
     },
     {

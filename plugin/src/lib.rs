@@ -12,7 +12,10 @@ use program::{
     PROGRAM_EDIT_SCHEMA_VERSION, PROGRAM_SCHEMA_VERSION, PreparedProgram, ProgramDocument,
     ProgramEditRequest, ProgramFieldEditRequest,
 };
-use programs::{CASSETTE_BAYS, CustomPrograms, Program, cassette_bay, cassette_program};
+use programs::{
+    CASSETTE_BAYS, CustomPrograms, Program, ProgramPortamento, Sound, cassette_bay,
+    cassette_program,
+};
 use rackforge_plugin_sdk::{
     BlockContext, MidiEvent, PROGRAM_EDIT_BASIC, PROGRAM_EDIT_DECLARATIVE, PROGRAM_EDIT_PREVIEW,
     ParameterEvent, PlanWriter, Processor, UnitContext, UnitMix, export_parallel_processor,
@@ -209,18 +212,26 @@ impl Rf106 {
         offset
     }
 
-    fn tone_for_catalog_id(&self, id: &str) -> Option<(Tone, Option<String>, String)> {
+    fn sound_for_catalog_id(&self, id: &str) -> Option<(Sound, Option<String>, String)> {
         if let Some(document_id) = CustomPrograms::document_id(id) {
             let program = self.custom.find(document_id)?;
-            return Some((program.tone, Some(program.id.clone()), program.name.clone()));
+            return Some((
+                program.sound,
+                Some(program.id.clone()),
+                program.name.clone(),
+            ));
         }
         if let Some((bay, index)) = cassette_program(id) {
             let program = self.cassettes.get(bay)?.get(index)?;
-            return Some((program.tone, None, program.name.clone()));
+            return Some((program.sound, None, program.name.clone()));
         }
         let index = parse_preset_id(id)?;
         let preset = factory_preset(index)?;
-        Some((Tone::from_factory(preset), None, preset.name.to_string()))
+        Some((
+            Tone::from_factory(preset).into(),
+            None,
+            preset.name.to_string(),
+        ))
     }
 
     fn prepare_document(&self, document: ProgramDocument) -> Option<PreparedProgram> {
@@ -230,8 +241,9 @@ impl Rf106 {
         program::prepared(document, &self.custom)
     }
 
-    fn load_tone(&mut self, tone: Tone) -> bool {
-        self.synth.load_tone(&tone)
+    fn load_sound(&mut self, sound: Sound) -> bool {
+        self.synth
+            .load_program(&sound.tone, sound.portamento.time, sound.portamento.enabled)
     }
 
     fn install_cassette(&mut self, bay: usize) -> bool {
@@ -258,7 +270,7 @@ impl Rf106 {
             .map(|(index, program)| Program {
                 id: format!("cassette-{}-{index:03}", bay + 1),
                 name: program.name,
-                tone: program.tone,
+                sound: program.tone.into(),
             })
             .collect();
         true
@@ -285,7 +297,7 @@ impl Rf106 {
                 programs.push(Program {
                     id: format!("cassette-{}-{:03}", bay + 1, programs.len()),
                     name: format!("Imported {}", hardware_patch_code(apr.patch)),
-                    tone: apr.tone,
+                    sound: apr.tone.into(),
                 });
                 offset += APR_BYTES;
             } else {
@@ -494,21 +506,21 @@ impl Processor for Rf106 {
 
     fn load_preset(&mut self, id: &str) -> bool {
         if let Some(document_id) = CustomPrograms::document_id(id) {
-            let Some(tone) = self.custom.find(document_id).map(|program| program.tone) else {
+            let Some(sound) = self.custom.find(document_id).map(|program| program.sound) else {
                 return false;
             };
-            return self.load_tone(tone);
+            return self.load_sound(sound);
         }
         if let Some((bay, index)) = cassette_program(id) {
-            let Some(tone) = self
+            let Some(sound) = self
                 .cassettes
                 .get(bay)
                 .and_then(|cassette| cassette.get(index))
-                .map(|program| program.tone)
+                .map(|program| program.sound)
             else {
                 return false;
             };
-            return self.load_tone(tone);
+            return self.load_sound(sound);
         }
         match parse_preset_id(id) {
             Some(index) if self.synth.load_factory_preset(index) => {
@@ -608,22 +620,28 @@ impl Processor for Rf106 {
         if request.schema_version != PROGRAM_EDIT_SCHEMA_VERSION {
             return None;
         }
-        let (tone, id, name) = match request.program_id.as_deref() {
+        let (sound, id, name) = match request.program_id.as_deref() {
             Some(catalog_id) => {
-                let (tone, existing, name) = self.tone_for_catalog_id(catalog_id)?;
+                let (sound, existing, name) = self.sound_for_catalog_id(catalog_id)?;
                 (
-                    tone,
+                    sound,
                     existing.unwrap_or_else(|| self.custom.next_id()),
                     name,
                 )
             }
             None => (
-                Tone::from_native(self.synth.parameters())?,
+                Sound {
+                    tone: Tone::from_native(self.synth.parameters())?,
+                    portamento: ProgramPortamento {
+                        time: self.synth.portamento_time(),
+                        enabled: self.synth.portamento_switch_on(),
+                    },
+                },
                 self.custom.next_id(),
                 "RF NEW".to_string(),
             ),
         };
-        let document = program::document(&id, &name, tone);
+        let document = program::document(&id, &name, sound);
         emit(&self.prepare_document(document)?, destination)
     }
 
@@ -662,8 +680,8 @@ impl Processor for Rf106 {
             Ok(prepared) => prepared,
             Err(_) => return false,
         };
-        match program::tone_of(&prepared.document) {
-            Some(tone) => self.load_tone(tone),
+        match program::sound_of(&prepared.document) {
+            Some(sound) => self.load_sound(sound),
             None => false,
         }
     }
@@ -1522,6 +1540,53 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|bank| bank["id"] == "cassette.rf106.1")
+        );
+    }
+
+    #[test]
+    fn portamento_follows_saved_programs_and_does_not_leak_into_factory_sounds() {
+        let mut plugin = Rf106::default();
+        let mut transfer = vec![0; 64 * 1024];
+        let begin = serde_json::to_vec(&ProgramEditRequest {
+            schema_version: PROGRAM_EDIT_SCHEMA_VERSION,
+            program_id: None,
+        })
+        .unwrap();
+        let time = 58.0 / 127.0;
+        assert!(plugin.set_parameter(11, time));
+        assert!(plugin.set_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX, 1.0));
+        let n = plugin.begin_program_edit(&begin, &mut transfer).unwrap();
+        let first = transfer[..n].to_vec();
+        assert!(plugin.install_program(&first));
+        assert!(plugin.set_parameter(11, 91.0 / 127.0));
+        assert!(plugin.set_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX, 0.0));
+        let n = plugin.begin_program_edit(&begin, &mut transfer).unwrap();
+        assert!(plugin.install_program(&transfer[..n]));
+        for index in 0..rf_106_contract::FACTORY_PRESET_COUNT {
+            assert!(plugin.load_preset("custom.user.rf106-001"));
+            assert_eq!(plugin.get_parameter(11), Some(time));
+            assert_eq!(
+                plugin.get_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX),
+                Some(1.0)
+            );
+            assert!(plugin.load_preset(&format!("factory.rf106.{index:03}")));
+            assert_eq!(plugin.get_parameter(11), Some(0.0));
+            assert_eq!(
+                plugin.get_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX),
+                Some(0.0)
+            );
+        }
+        assert!(plugin.preview_program(&first));
+        assert_eq!(plugin.get_parameter(11), Some(time));
+        assert_eq!(
+            plugin.get_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX),
+            Some(1.0)
+        );
+        assert!(plugin.load_preset("custom.user.rf106-002"));
+        assert_eq!(plugin.get_parameter(11), Some(91.0 / 127.0));
+        assert_eq!(
+            plugin.get_parameter(PUBLIC_PORTAMENTO_SWITCH_INDEX),
+            Some(0.0)
         );
     }
 

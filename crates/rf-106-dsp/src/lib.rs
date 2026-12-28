@@ -281,7 +281,7 @@ impl Default for Synth {
             physical_volume: 1.0,
             // Preserves the pre-switch engine behavior for existing sessions.
             // The physical time knob still defaults to zero (instantaneous).
-            portamento_switch_on: true,
+            portamento_switch_on: false,
             key_transpose: KeyTranspose::new(),
             keyboard_notes: [None; KEYBOARD_KEY_COUNT as usize],
             capture_voice_commands: false,
@@ -449,14 +449,27 @@ impl Synth {
         // Re-applying its canonical tone fixes the JUNO-106 PWM range (0..105)
         // and keeps the historical PWM/SUB order explicit.
         Tone::from_factory(preset).apply_to_native(&mut self.parameters);
+        self.parameters[PARAM_PORTAMENTO] = 0.0;
+        self.portamento_switch_on = false;
         self.settle_idle_program_change();
         true
     }
 
-    /// Load the eighteen controls carried by an original JUNO-106 tone dump.
-    /// Physical performance controls and RackForge-only settings survive it.
+    pub fn portamento_time(&self) -> u8 {
+        libm::round(self.parameters[PARAM_PORTAMENTO] * 127.0) as u8
+    }
+
+    /// The original eighteen-byte tone has no portamento fields.
     pub fn load_tone(&mut self, tone: &Tone) -> bool {
+        self.load_program(tone, 0, false)
+    }
+
+    pub fn load_program(&mut self, tone: &Tone, time: u8, enabled: bool) -> bool {
+        if time > 127 {
+            return false;
+        }
         let mut parameters = self.parameters;
+        parameters[PARAM_PORTAMENTO] = f64::from(time) / 127.0;
         tone.apply_to_native(&mut parameters);
         if parameters
             .iter()
@@ -466,6 +479,7 @@ impl Synth {
             return false;
         }
         self.parameters = parameters;
+        self.portamento_switch_on = enabled;
         self.settle_idle_program_change();
         true
     }
@@ -1006,7 +1020,11 @@ mod tests {
     fn every_factory_preset_is_accepted() {
         let mut synth = Synth::default();
         for index in 0..rf_106_contract::FACTORY_PRESET_COUNT as u32 {
+            assert!(synth.set_parameter(PARAM_PORTAMENTO as u32, 58.0 / 127.0));
+            synth.set_portamento_switch(true);
             assert!(synth.load_factory_preset(index), "preset {index}");
+            assert_eq!(synth.portamento_time(), 0, "preset {index}");
+            assert!(!synth.portamento_switch_on(), "preset {index}");
         }
     }
 
@@ -1132,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn factory_patch_changes_preserve_hardware_performance_controls() {
+    fn factory_changes_reset_portamento_but_keep_other_performance_controls() {
         let mut synth = Synth::default();
         assert!(synth.set_parameter(PARAM_BENDER_DCO as u32, 0.75));
         assert!(synth.set_parameter(PARAM_BENDER_VCF as u32, 0.25));
@@ -1148,7 +1166,7 @@ mod tests {
         assert_eq!(synth.parameter(PARAM_BENDER_VCF as u32), Some(0.25));
         assert_eq!(synth.parameter(PARAM_BENDER_LFO as u32), Some(0.6));
         assert_eq!(synth.parameter(PARAM_TUNING as u32), Some(-0.35));
-        assert_eq!(synth.parameter(PARAM_PORTAMENTO as u32), Some(0.8));
+        assert_eq!(synth.parameter(PARAM_PORTAMENTO as u32), Some(0.0));
         assert_eq!(synth.parameter(PARAM_KEY_TRANSPOSE as u32), Some(7.0));
         assert_eq!(synth.key_transpose_offset(), 7);
         assert!(!synth.portamento_switch_on());
@@ -1159,7 +1177,7 @@ mod tests {
     #[test]
     fn portamento_switch_is_independent_from_the_time_knob() {
         let mut synth = Synth::default();
-        assert!(synth.portamento_switch_on());
+        assert!(!synth.portamento_switch_on());
         assert!(synth.set_parameter(PARAM_PORTAMENTO as u32, 0.875));
         synth.set_portamento_switch(false);
         assert!(!synth.portamento_switch_on());

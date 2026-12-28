@@ -18,11 +18,32 @@ pub const MAX_CUSTOM_PROGRAMS: usize = 128;
 pub const MAX_PROGRAMS_PER_CASSETTE: usize = 128;
 const ID_PREFIX: &str = "user.rf106-";
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProgramPortamento {
+    pub time: u8,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sound {
+    pub tone: Tone,
+    pub portamento: ProgramPortamento,
+}
+
+impl From<Tone> for Sound {
+    fn from(tone: Tone) -> Self {
+        Self {
+            tone,
+            portamento: ProgramPortamento::default(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Program {
     pub id: String,
     pub name: String,
-    pub tone: Tone,
+    pub sound: Sound,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -98,7 +119,7 @@ mod tests {
         Program {
             id: id.into(),
             name: id.into(),
-            tone: Tone::new([0; 18]).unwrap(),
+            sound: Tone::new([0; 18]).unwrap().into(),
         }
     }
 

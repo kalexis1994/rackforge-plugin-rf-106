@@ -5,7 +5,7 @@ use rf_106_contract::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::programs::{CUSTOM_PREFIX, CustomPrograms, Program};
+use crate::programs::{CUSTOM_PREFIX, CustomPrograms, Program, ProgramPortamento, Sound};
 
 pub const PROGRAM_SCHEMA_VERSION: u32 = 1;
 pub const PROGRAM_EDIT_SCHEMA_VERSION: u32 = 1;
@@ -19,22 +19,32 @@ pub struct TonePayload {
     pub format: String,
     pub version: u32,
     pub bytes: Vec<u8>,
+    // Version-one documents created before 0.2.25 contain only the original tone.
+    #[serde(default)]
+    pub portamento: ProgramPortamento,
 }
 
 impl TonePayload {
-    fn from_tone(tone: Tone) -> Self {
+    fn from_sound(sound: Sound) -> Self {
         Self {
             format: PAYLOAD_FORMAT.to_string(),
             version: PAYLOAD_VERSION,
-            bytes: tone.bytes().to_vec(),
+            bytes: sound.tone.bytes().to_vec(),
+            portamento: sound.portamento,
         }
     }
 
-    fn to_tone(&self) -> Option<Tone> {
-        if self.format != PAYLOAD_FORMAT || self.version != PAYLOAD_VERSION {
+    fn to_sound(&self) -> Option<Sound> {
+        if self.format != PAYLOAD_FORMAT
+            || self.version != PAYLOAD_VERSION
+            || self.portamento.time > 127
+        {
             return None;
         }
-        Tone::new(self.bytes.as_slice().try_into().ok()?)
+        Some(Sound {
+            tone: Tone::new(self.bytes.as_slice().try_into().ok()?)?,
+            portamento: self.portamento,
+        })
     }
 }
 
@@ -151,7 +161,7 @@ pub struct EditorView {
     pub pages: Vec<EditorPage>,
 }
 
-pub fn document(id: &str, name: &str, tone: Tone) -> ProgramDocument {
+pub fn document(id: &str, name: &str, sound: Sound) -> ProgramDocument {
     ProgramDocument {
         schema_version: PROGRAM_SCHEMA_VERSION,
         id: id.to_string(),
@@ -162,11 +172,11 @@ pub fn document(id: &str, name: &str, tone: Tone) -> ProgramDocument {
         payload_version: PAYLOAD_VERSION,
         category: Some("Analog".to_string()),
         tags: vec!["JUNO-106".to_string(), "SysEx".to_string()],
-        payload: serde_json::to_value(TonePayload::from_tone(tone)).expect("plain tone payload"),
+        payload: serde_json::to_value(TonePayload::from_sound(sound)).expect("plain tone payload"),
     }
 }
 
-pub fn tone_of(document: &ProgramDocument) -> Option<Tone> {
+pub fn sound_of(document: &ProgramDocument) -> Option<Sound> {
     if document.schema_version != PROGRAM_SCHEMA_VERSION
         || document.plugin_id != PLUGIN_ID
         || document.payload_version != PAYLOAD_VERSION
@@ -175,16 +185,16 @@ pub fn tone_of(document: &ProgramDocument) -> Option<Tone> {
     }
     serde_json::from_value::<TonePayload>(document.payload.clone())
         .ok()?
-        .to_tone()
+        .to_sound()
 }
 
 pub fn prepared(document: ProgramDocument, custom: &CustomPrograms) -> Option<PreparedProgram> {
-    let tone = tone_of(&document)?;
+    let tone = sound_of(&document)?.tone;
     let stem = document.id.replace('.', "-");
     let mut saved: Vec<Tone> = custom
         .entries()
         .iter()
-        .map(|program| program.tone)
+        .map(|program| program.sound.tone)
         .collect();
     match custom
         .entries()
@@ -226,13 +236,13 @@ pub fn program_of(document: &ProgramDocument) -> Option<Program> {
     Some(Program {
         id: document.id.clone(),
         name: clean_name(&document.name),
-        tone: tone_of(document)?,
+        sound: sound_of(document)?,
     })
 }
 
 pub fn editor_view(document: &ProgramDocument) -> Option<EditorView> {
-    let tone = tone_of(document)?;
-    let bytes = tone.bytes();
+    let sound = sound_of(document)?;
+    let bytes = sound.tone.bytes();
     let number = |id: &str, label: &str, slot: usize, maximum: i64| EditorField {
         id: id.to_string(),
         label: label.to_string(),
@@ -350,13 +360,33 @@ pub fn editor_view(document: &ProgramDocument) -> Option<EditorView> {
             &[("env", "Envelope"), ("gate", "Gate")],
         ),
     ]);
+    fields.push(EditorField {
+        id: "portamento".to_string(),
+        label: "Portamento time".to_string(),
+        detail: "Saved with this RackForge program, including when switched off.".to_string(),
+        value: EditorValue::Integer(i64::from(sound.portamento.time)),
+        kind: EditorFieldKind::Number {
+            minimum: 0,
+            maximum: 127,
+            step: 1,
+            decimals: 0,
+            unit: None,
+            allow_inherited: false,
+        },
+        live_preview: true,
+    });
+    fields.push(toggle(
+        "portamento-switch",
+        "Portamento on",
+        sound.portamento.enabled,
+    ));
     Some(EditorView {
         schema_version: PROGRAM_EDITOR_SCHEMA_VERSION,
         title: "JUNO-106 Tone".to_string(),
         pages: vec![EditorPage {
             id: "tone".to_string(),
             label: "Tone".to_string(),
-            detail: "The original eighteen-byte JUNO-106 program memory.".to_string(),
+            detail: "JUNO-106 tone and RackForge portamento settings.".to_string(),
             enabled: true,
             pages: Vec::new(),
             fields,
@@ -368,8 +398,8 @@ pub fn apply_edit(request: ProgramFieldEditRequest) -> Option<ProgramDocument> {
     if request.schema_version != PROGRAM_EDIT_SCHEMA_VERSION {
         return None;
     }
-    let tone = tone_of(&request.document)?;
-    let mut bytes = *tone.bytes();
+    let mut sound = sound_of(&request.document)?;
+    let mut bytes = *sound.tone.bytes();
     let continuous = [
         "lfo-rate",
         "lfo-delay",
@@ -396,6 +426,10 @@ pub fn apply_edit(request: ProgramFieldEditRequest) -> Option<ProgramDocument> {
         bytes[slot] = value.clamp(0, maximum) as u8;
     } else {
         match (request.field_id.as_str(), request.value) {
+            ("portamento", EditorValue::Integer(value)) => {
+                sound.portamento.time = value.clamp(0, 127) as u8;
+            }
+            ("portamento-switch", EditorValue::Boolean(on)) => sound.portamento.enabled = on,
             ("dco-range", EditorValue::Choice(value)) => {
                 bytes[16] = (bytes[16] & !0x07)
                     | match value.as_str() {
@@ -453,8 +487,10 @@ pub fn apply_edit(request: ProgramFieldEditRequest) -> Option<ProgramDocument> {
             _ => return None,
         }
     }
-    let tone = Tone::new(bytes)?;
-    Some(document(&request.document.id, &request.document.name, tone))
+    sound.tone = Tone::new(bytes)?;
+    let mut document = request.document;
+    document.payload = serde_json::to_value(TonePayload::from_sound(sound)).ok()?;
+    Some(document)
 }
 
 fn set_bit(byte: &mut u8, mask: u8, enabled: bool) {
@@ -492,8 +528,8 @@ mod tests {
     #[test]
     fn document_and_artifacts_keep_exact_original_tone_bytes() {
         let tone = Tone::from_factory(factory_preset(0).unwrap());
-        let document = document("user.rf106-001", "Brass", tone);
-        assert_eq!(tone_of(&document), Some(tone));
+        let document = document("user.rf106-001", "Brass", tone.into());
+        assert_eq!(sound_of(&document).map(|s| s.tone), Some(tone));
         let prepared = prepared(document, &CustomPrograms::default()).unwrap();
         assert_eq!(prepared.artifacts.len(), 3);
         assert_eq!(
@@ -505,9 +541,48 @@ mod tests {
     }
 
     #[test]
+    fn legacy_tones_default_to_off_and_edits_preserve_the_sysex_bytes() {
+        let tone = Tone::from_factory(factory_preset(0).unwrap());
+        let mut doc = document("user.rf106-001", "Brass", tone.into());
+        doc.payload.as_object_mut().unwrap().remove("portamento");
+        assert_eq!(
+            sound_of(&doc).unwrap().portamento,
+            ProgramPortamento::default()
+        );
+        for (id, value) in [
+            ("portamento", EditorValue::Integer(58)),
+            ("portamento-switch", EditorValue::Boolean(true)),
+            ("dco-pwm", EditorValue::Integer(i64::from(tone.bytes()[3]))),
+        ] {
+            doc = apply_edit(ProgramFieldEditRequest {
+                schema_version: PROGRAM_EDIT_SCHEMA_VERSION,
+                document: doc,
+                field_id: id.to_string(),
+                value,
+            })
+            .unwrap();
+        }
+        let sound = sound_of(&doc).unwrap();
+        assert_eq!(
+            sound.portamento,
+            ProgramPortamento {
+                time: 58,
+                enabled: true
+            }
+        );
+        let saved = prepared(doc.clone(), &CustomPrograms::default()).unwrap();
+        assert_eq!(
+            saved.artifacts[0].bytes,
+            tone.encode_apr(APR_MANUAL, 0, 0).unwrap()
+        );
+        doc.payload["portamento"]["time"] = 128.into();
+        assert!(program_of(&doc).is_none());
+    }
+
+    #[test]
     fn declarative_edits_update_the_original_bytes() {
         let tone = Tone::from_factory(factory_preset(0).unwrap());
-        let document = document("user.rf106-001", "Brass", tone);
+        let document = document("user.rf106-001", "Brass", tone.into());
         let edited = apply_edit(ProgramFieldEditRequest {
             schema_version: PROGRAM_EDIT_SCHEMA_VERSION,
             document,
@@ -515,7 +590,7 @@ mod tests {
             value: EditorValue::Integer(105),
         })
         .unwrap();
-        assert_eq!(tone_of(&edited).unwrap().bytes()[3], 105);
+        assert_eq!(sound_of(&edited).unwrap().tone.bytes()[3], 105);
         assert!(editor_view(&edited).unwrap().pages[0].fields.len() >= 24);
     }
 }
